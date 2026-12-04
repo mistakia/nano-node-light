@@ -449,14 +449,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@trashman/ed25519-blake2b@npm:^0.0.7":
-  version: 0.0.7
-  resolution: "@trashman/ed25519-blake2b@npm:0.0.7"
+"@trashman/ed25519-blake2b@npm:^0.0.9":
+  version: 0.0.9
+  resolution: "@trashman/ed25519-blake2b@npm:0.0.9"
   dependencies:
     napi-macros: "npm:2.0.0"
     node-gyp: "npm:latest"
-    node-gyp-build: "npm:4.4.0"
-  checksum: 10/1f6de610ae5521e39bd27498e3b8bad48a39aaec309d5826572cdef12bf8bfb743bf830704bc2c0556d86c40713d618c465b62da1649b33a44fd5e1ed9912c8d
+    node-gyp-build: "npm:4.8.4"
+  checksum: 10/8f7f216e8505dcbcd220ccf558e109f51c310e57b5bb7e2250ed09599448c538fe51e9d21a6d8003bd85bb637e0292ddeeb48fd144161a3431266180a70bf069
   languageName: node
   linkType: hard
 
@@ -2667,7 +2667,7 @@ __metadata:
   dependencies:
     "@babel/core": "npm:^7.17.9"
     "@babel/eslint-parser": "npm:^7.17.0"
-    "@trashman/ed25519-blake2b": "npm:^0.0.7"
+    "@trashman/ed25519-blake2b": "npm:^0.0.9"
     chai: "npm:^4.3.6"
     chai-bytes: "npm:^0.1.2"
     debug: "npm:^4.3.4"
@@ -2716,14 +2716,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"node-gyp-build@npm:4.4.0":
-  version: 4.4.0
-  resolution: "node-gyp-build@npm:4.4.0"
+"node-gyp-build@npm:4.8.4":
+  version: 4.8.4
+  resolution: "node-gyp-build@npm:4.8.4"
   bin:
     node-gyp-build: bin.js
     node-gyp-build-optional: optional.js
     node-gyp-build-test: build-test.js
-  checksum: 10/a2f77e622ed738209f20ee808c812fe5697c3c641b76b6a369b989a810ed40d1a7f5e7687ca0ea5987363697c284f1c75cdc8164e8cfdd5e6ff3bae17e9898ff
+  checksum: 10/6a7d62289d1afc419fc8fc9bd00aa4e554369e50ca0acbc215cb91446148b75ff7e2a3b53c2c5b2c09a39d416d69f3d3237937860373104b5fe429bf30ad9ac5
   languageName: node
   linkType: hard
 
