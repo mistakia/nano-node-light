@@ -9,6 +9,7 @@ import {
   connect_raw_peer,
   create_server_node,
   encode_state_block,
+  encode_asc_pull_ack,
   encode_vote,
   random_hash,
   wait,
@@ -243,5 +244,268 @@ describe('Nano Node', function () {
     expect(result.status).to.not.equal(0)
     expect(result.stdout).to.include('second listener ran')
     expect(result.stderr).to.include('listener failure')
+  })
+  describe('request_block', () => {
+    // Calls handler for each asc_pull_req any of peers receives, in order.
+    function on_block_requests(peers, handler) {
+      let request_index = 0
+      for (const peer of peers) {
+        peer.on('message', ({ message_type, body }) => {
+          if (message_type !== constants.MESSAGE_TYPE.ASC_PULL_REQ) return
+          handler({
+            peer,
+            request_index: request_index++,
+            request_id: body.readBigUInt64BE(1),
+            start: body.subarray(9, 41)
+          })
+        })
+      }
+    }
+
+    const block_reply = ({ request_id, block }) =>
+      encode_asc_pull_ack({ request_id, blocks: [{ body: block.message }] })
+
+    const without_timing = ({
+      received_at_ms,
+      requested_at_ms,
+      is_duplicate,
+      ...fields
+    }) => fields
+
+    it('resolves to the block event a publish of the same block emits', async () => {
+      const node = await start_node()
+      const peer = await connect_peer(node)
+      const block = encode_state_block()
+      on_block_requests([peer], ({ request_id }) =>
+        peer.send(block_reply({ request_id, block }))
+      )
+
+      const requested = await node.request_block({
+        block_hash: block.block_hash.toString('hex')
+      })
+      const published = wait_for_event(node, 'block')
+      peer.send(block)
+      const block_event = await published
+
+      expect(requested.requested_at_ms).to.be.a('number')
+      expect(requested.is_duplicate).to.equal(false)
+      expect(without_timing(requested)).to.deep.equal(
+        without_timing(block_event)
+      )
+      const statistics = node.get_statistics()
+      expect(statistics.block_requests_sent_count).to.equal(1)
+      expect(statistics.block_requests_found_count).to.equal(1)
+    })
+
+    it('moves to a second peer after an empty ack', async () => {
+      const node = await start_node()
+      const peers = [await connect_peer(node), await connect_peer(node)]
+      const block = encode_state_block()
+      const asked = []
+      on_block_requests(peers, ({ peer, request_index, request_id }) => {
+        asked.push(peer)
+        peer.send(
+          request_index === 0
+            ? encode_asc_pull_ack({ request_id })
+            : block_reply({ request_id, block })
+        )
+      })
+
+      const requested = await node.request_block({
+        block_hash: block.block_hash.toString('hex')
+      })
+
+      expect(requested.block_hash).to.equal(block.block_hash.toString('hex'))
+      expect(asked[0]).to.not.equal(asked[1])
+      expect(requested.peer_node_id).to.equal(asked[1].peer_node_id)
+      const statistics = node.get_statistics()
+      expect(statistics.block_requests_empty_count).to.equal(1)
+      expect(statistics.block_requests_found_count).to.equal(1)
+    })
+
+    it('moves to a second peer after a block with an invalid signature', async () => {
+      const node = await start_node()
+      const peers = [await connect_peer(node), await connect_peer(node)]
+      const block = encode_state_block()
+      const corrupted = Buffer.from(block.message)
+      corrupted[150] ^= 0xff
+      on_block_requests(peers, ({ peer, request_index, request_id }) =>
+        peer.send(
+          encode_asc_pull_ack({
+            request_id,
+            blocks: [{ body: request_index === 0 ? corrupted : block.message }]
+          })
+        )
+      )
+
+      const requested = await node.request_block({
+        block_hash: block.block_hash.toString('hex')
+      })
+
+      expect(requested.signature).to.equal(
+        block.message.subarray(144, 208).toString('hex')
+      )
+      const statistics = node.get_statistics()
+      expect(statistics.invalid_signature_count).to.equal(1)
+      expect(statistics.block_requests_empty_count).to.equal(1)
+    })
+
+    it('moves to a second peer after a legacy block or a malformed ack', async () => {
+      const node = await start_node()
+      const peers = [
+        await connect_peer(node),
+        await connect_peer(node),
+        await connect_peer(node)
+      ]
+      const block = encode_state_block()
+      on_block_requests(peers, ({ peer, request_index, request_id }) => {
+        if (request_index === 0) {
+          return peer.send(
+            encode_asc_pull_ack({
+              request_id,
+              blocks: [
+                {
+                  block_type: constants.BLOCK_TYPE.CHANGE,
+                  body: Buffer.alloc(136)
+                }
+              ]
+            })
+          )
+        }
+        if (request_index === 1) {
+          const malformed = encode_asc_pull_ack({ request_id })
+          malformed.message[9] = 0x00 // an invalid block type, no terminator
+          return peer.send(malformed)
+        }
+        peer.send(block_reply({ request_id, block }))
+      })
+
+      const started_at_ms = Date.now()
+      const requested = await node.request_block({
+        block_hash: block.block_hash.toString('hex'),
+        timeout_ms: 5000
+      })
+
+      expect(requested.block_hash).to.equal(block.block_hash.toString('hex'))
+      expect(Date.now() - started_at_ms).to.be.below(1000)
+      const statistics = node.get_statistics()
+      expect(statistics.block_requests_empty_count).to.equal(2)
+      expect(statistics.messages_dropped_by_reason.malformed).to.equal(1)
+    })
+
+    it('does not mark the later publish of a fetched block a duplicate', async () => {
+      const node = await start_node()
+      const peer = await connect_peer(node)
+      const block = encode_state_block()
+      on_block_requests([peer], ({ request_id }) =>
+        peer.send(block_reply({ request_id, block }))
+      )
+      await node.request_block({
+        block_hash: block.block_hash.toString('hex')
+      })
+
+      const published = wait_for_event(node, 'block')
+      peer.send(block)
+      expect((await published).is_duplicate).to.equal(false)
+    })
+
+    it('rejects a block that does not hash to the requested hash', async () => {
+      const node = await start_node()
+      const peer = await connect_peer(node)
+      on_block_requests([peer], ({ request_id }) =>
+        peer.send(block_reply({ request_id, block: encode_state_block() }))
+      )
+
+      const requested = await node.request_block({
+        block_hash: random_hash().toString('hex')
+      })
+
+      expect(requested).to.equal(null)
+      expect(node.get_statistics().block_requests_empty_count).to.equal(1)
+    })
+
+    it('resolves null after a per-attempt timeout with no other peer', async () => {
+      const node = await start_node()
+      await connect_peer(node)
+
+      const started_at_ms = Date.now()
+      const requested = await node.request_block({
+        block_hash: random_hash().toString('hex'),
+        timeout_ms: 100
+      })
+
+      expect(requested).to.equal(null)
+      expect(Date.now() - started_at_ms).to.be.below(1000)
+      expect(node.get_statistics().block_requests_timeout_count).to.equal(1)
+    })
+
+    it('moves to the next peer at once when the asked peer closes', async () => {
+      const node = await start_node()
+      const peers = [await connect_peer(node), await connect_peer(node)]
+      const block = encode_state_block()
+      on_block_requests(peers, ({ peer, request_index, request_id }) => {
+        if (request_index === 0) return peer.close()
+        peer.send(block_reply({ request_id, block }))
+      })
+
+      const started_at_ms = Date.now()
+      const requested = await node.request_block({
+        block_hash: block.block_hash.toString('hex'),
+        timeout_ms: 5000
+      })
+
+      expect(requested.block_hash).to.equal(block.block_hash.toString('hex'))
+      expect(Date.now() - started_at_ms).to.be.below(1000)
+      expect(node.get_statistics().block_requests_timeout_count).to.equal(0)
+    })
+
+    it('ignores an ack carrying the request id from a peer it was not sent to', async () => {
+      const node = await start_node()
+      const peers = [await connect_peer(node), await connect_peer(node)]
+      const block = encode_state_block()
+      on_block_requests(peers, ({ peer, request_index, request_id }) => {
+        if (request_index === 0) {
+          const other_peer = peers.find((candidate) => candidate !== peer)
+          return other_peer.send(block_reply({ request_id, block }))
+        }
+        peer.send(encode_asc_pull_ack({ request_id }))
+      })
+
+      const requested = await node.request_block({
+        block_hash: block.block_hash.toString('hex'),
+        timeout_ms: 300
+      })
+
+      expect(requested).to.equal(null)
+      const statistics = node.get_statistics()
+      expect(statistics.block_requests_found_count).to.equal(0)
+      expect(statistics.block_requests_timeout_count).to.equal(1)
+      expect(statistics.block_requests_empty_count).to.equal(1)
+    })
+
+    it('resolves null without counting when the node stops', async () => {
+      const node = await create_server_node()
+      await connect_peer(node)
+
+      const pending = node.request_block({
+        block_hash: random_hash().toString('hex')
+      })
+      await wait(50)
+      node.stop()
+
+      expect(await pending).to.equal(null)
+      const statistics = node.get_statistics()
+      expect(statistics.block_requests_sent_count).to.equal(1)
+      expect(statistics.block_requests_timeout_count).to.equal(0)
+      expect(statistics.block_requests_empty_count).to.equal(0)
+    })
+
+    it('resolves null with no handshaken peers', async () => {
+      const node = await start_node()
+      expect(
+        await node.request_block({ block_hash: random_hash().toString('hex') })
+      ).to.equal(null)
+      expect(node.get_statistics().block_requests_sent_count).to.equal(0)
+    })
   })
 })

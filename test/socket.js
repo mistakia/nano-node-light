@@ -7,6 +7,7 @@ import {
   connect_raw_peer,
   create_server_node,
   encode_vote,
+  encode_asc_pull_ack,
   random_hash,
   wait,
   wait_for_event
@@ -108,5 +109,41 @@ describe('Nano Socket', function () {
 
     expect(vote.peer_node_id).to.equal(good_peer.peer_node_id)
     expect(node.get_peers()).to.have.length(1)
+  })
+  it('sends an asc_pull_req only after the handshake and routes its ack', async () => {
+    const node = await start_node()
+    const early_peer = await open_raw_peer(node)
+    await wait(50)
+    const [early_socket] = node.peers.values()
+    expect(
+      early_socket.send_asc_pull_req({ request_id: 1n, start: random_hash() })
+    ).to.equal(false)
+    early_peer.close()
+    await wait(50)
+
+    const peer = await connect_raw_peer(node)
+    cleanup.push(() => peer.close())
+    const nano_socket = node
+      .get_handshaken_sockets()
+      .find((candidate) => candidate.peer_node_id === peer.peer_node_id)
+
+    const start = random_hash()
+    const request_received = wait_for_event(
+      peer,
+      'message',
+      ({ message_type }) => message_type === constants.MESSAGE_TYPE.ASC_PULL_REQ
+    )
+    expect(nano_socket.send_asc_pull_req({ request_id: 9n, start })).to.equal(
+      true
+    )
+    const { body } = await request_received
+    expect(body.readBigUInt64BE(1)).to.equal(9n)
+    expect(body.subarray(9, 41).equals(start)).to.equal(true)
+
+    const ack_routed = wait_for_event(nano_socket, 'asc_pull_ack')
+    peer.send(encode_asc_pull_ack({ request_id: 9n }))
+    const ack = await ack_routed
+    expect(ack.message_type).to.equal(constants.MESSAGE_TYPE.ASC_PULL_ACK)
+    expect(ack.body.readBigUInt64BE(1)).to.equal(9n)
   })
 })

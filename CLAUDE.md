@@ -26,7 +26,7 @@ No build step — pure JS library.
 
 ```
 lib/                   # nano-node.js (events, dedupe, queries), nano-socket.js (one peer),
-                       # peer-manager.js (address table, dialing, backoff), bootstrap.js
+                       # peer-manager.js (address table, dialing, backoff)
 common/                # Decoding, framing (stream.js), constants, bounded-cache.js
 bin/observe-network.js # Network observation CLI: JSON lines of statistics and peer events
 test/                  # Mocha suite; test/utils.js has the scripted raw peer and encoders
@@ -39,13 +39,13 @@ test/fixtures/         # Mainnet message bodies captured 2026-11-11
 - Peer management: a bounded address table, a 15 s refill loop, per-address backoff.
 - Framing that matches nano-node, with per-peer error isolation.
 - Vote, state block and telemetry decoding and verification (via `ed25519-blake2b`), deduped by bounded caches.
-- Bootstrap clients (`BulkPull`, `FrontierReq`, `BulkPullAccount`) for ledger sync.
+- By-hash block fetch (`request_block`) over `asc_pull_req` on the handshaken peer channel. The legacy bootstrap protocols (`bulk_pull`, `frontier_req`, `bulk_pull_account`) are not implemented: V28+ nodes abort a bootstrap-mode connection.
 
 ## Configuration
 
-`new NanoNode({ network, bootstrap_peers, ...config })`. `network` is a preset from `constants.NETWORK` (`LIVE`, `BETA`, `TEST`) and is required, as it is for `NanoStream`, `encode_message` and the bootstrap clients.
+`new NanoNode({ network, bootstrap_peers, ...config })`. `network` is a preset from `constants.NETWORK` (`LIVE`, `BETA`, `TEST`) and is required, as it is for `NanoStream` and `encode_message`.
 
-`bootstrap_peers` is required: an array of `host:port` or `[address]:port`. `peering.nano.org` refuses connections on IPv4 and IPv6 (2026-11), so there is no built-in default; seed from known representative addresses. Bootstrap hosts are re-resolved over IPv4 and IPv6 on every refill, and they skip the private-range filter that applies to addresses learned from keepalives, so a local peer can be named explicitly.
+`bootstrap_peers` is required: an array of `host:port` or `[address]:port`. There is no built-in default. `peering.nano.org:7075` works as a seed: a node bootstrapped from it alone reached 93 handshaken peers on 2026-11-18. Bootstrap hosts are re-resolved over IPv4 and IPv6 on every refill, and they skip the private-range filter that applies to addresses learned from keepalives, so a local peer can be named explicitly.
 
 | Key                                                                               | Default |
 | --------------------------------------------------------------------------------- | ------- |
@@ -69,7 +69,7 @@ Every peer-scoped event carries `peer_address` (canonical: `::ffff:a.b.c.d` for 
 | `peer_disconnected` | `disconnect_reason`                                                                                                                                                                                                                                                                     |
 | `vote`              | `representative_account`, `signature`, `vote_hash`, `block_hashes`, `is_final`, `vote_timestamp_ms`, `vote_duration_ms` (both null when final), `is_rebroadcast`, `is_duplicate`                                                                                                        |
 | `block`             | `block_hash`, `root`, `account`, `previous`, `representative`, `balance` (raw decimal string), `link`, `signature`, `work`, `is_epoch`, `is_duplicate`                                                                                                                                  |
-| `invalid_signature` | `message_type` (`confirm_ack`, `publish`, `telemetry_ack`, `node_id_handshake`), `signer_public_key`                                                                                                                                                                                    |
+| `invalid_signature` | `message_type` (`confirm_ack`, `publish`, `asc_pull_ack`, `telemetry_ack`, `node_id_handshake`), `signer_public_key`                                                                                                                                                                    |
 | `telemetry`         | `block_count`, `cemented_count`, `unchecked_count`, `account_count`, `bandwidth_cap`, `peer_count`, `protocol_version`, `uptime_seconds`, `genesis_block`, `major_version`, `minor_version`, `patch_version`, `pre_release_version`, `maker`, `timestamp_ms`, `active_difficulty` (hex) |
 
 - `vote` fires for every valid vote, duplicates included. A duplicate (same vote hash, account and signature) skips signature verification.
@@ -85,7 +85,8 @@ Disconnect reasons: `socket_closed`, `socket_error`, `handshake_timeout`, `idle_
 
 - `get_peers()` returns handshaken peers: `peer_address`, `peer_port`, `peer_node_id`, `connected_at_ms`.
 - `request_votes_from_peer({ peer_node_id, hash_root_pairs: [{ block_hash, root }], timeout_ms = 5000 })` sends one confirm_req to that peer and resolves to `{ requested_at_ms, votes }`: the send time and its `vote` events that name a requested hash with `is_rebroadcast` false, collected until the timeout. The earliest vote's `received_at_ms` minus `requested_at_ms` is the peer's messaging round trip: on mainnet 2026-11-14 it ran a median 192 ms against 166 ms ICMP to the same peers. Peers ignore `telemetry_req`, so confirm_req is the only round trip that draws a reliable reply. Contract: a peer replies only with final votes for blocks it has confirmed, so pass a pair confirmed at least 60 s earlier; rebroadcast-flagged votes are excluded because flooded relays carry the flag. Checked on mainnet 2026-11-11: 23 of 26 asked peers replied, 0 of 25 control peers.
-- `get_statistics()` returns `peer_count`, `handshaken_peer_count`, `known_address_count`, `bootstrap_resolution_error_count`, `messages_received_by_type`, `messages_dropped_by_reason` (`before_handshake`, `malformed`, `handler_error`, `publish_legacy_ignored`), `votes_verified_count`, `votes_duplicate_count`, `blocks_verified_count`, `blocks_duplicate_count`, `invalid_signature_count`, `disconnects_by_reason`, `verify_seconds`.
+- `get_statistics()` returns `peer_count`, `handshaken_peer_count`, `known_address_count`, `bootstrap_resolution_error_count`, `messages_received_by_type` (including `asc_pull_ack`), `messages_dropped_by_reason` (`before_handshake`, `malformed`, `handler_error`, `publish_legacy_ignored`), `votes_verified_count`, `votes_duplicate_count`, `blocks_verified_count`, `blocks_duplicate_count`, `block_requests_sent_count` (attempts, one per peer asked), `block_requests_found_count`, `block_requests_empty_count` (a reply without the requested block), `block_requests_timeout_count`, `invalid_signature_count`, `disconnects_by_reason`, `verify_seconds`.
+- `request_block({ block_hash, timeout_ms = 1500 })` fetches one block by hash with an `asc_pull_req` blocks request, which V28+ nodes serve over a handshaken channel whether or not the block is confirmed. It asks handshaken peers round-robin, never the same node id twice, and moves to the next peer on an empty or malformed reply, a block that is not a state block or does not hash to `block_hash`, an invalid signature, a per-attempt timeout or the peer closing, up to three peers. An ack is accepted only from the peer its request id was sent to. Resolves to the `block` event shape plus `requested_at_ms`, without emitting a `block` event, or null when no peer returns it or the node stops. The returned block is verified like a publish but not added to the publish dedupe cache, so its later publish is not marked `is_duplicate`. Nodes serve at most 500 requests a second and queue 16 per channel. On mainnet 2026-11-18, 99.84% resolved within two attempts at p50 141 ms and p99 508 ms.
 - `publish(block_body)` sends a state block to a log-fanout sample of handshaken peers.
 
 ## Network observation CLI

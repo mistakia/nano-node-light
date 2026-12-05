@@ -120,6 +120,31 @@ export function encode_state_block({
   }
 }
 
+// Encodes an asc_pull_ack blocks reply: blocks is [{ block_type, body }],
+// usually an encode_state_block message, followed by the not_a_block
+// terminator.
+export function encode_asc_pull_ack({
+  request_id,
+  blocks = [],
+  payload_type = constants.ASC_PULL_TYPE.BLOCKS
+}) {
+  const prefix = Buffer.alloc(9)
+  prefix[0] = payload_type
+  prefix.writeBigUInt64BE(request_id, 1)
+  const payload = Buffer.concat([
+    ...blocks.flatMap(({ block_type = constants.BLOCK_TYPE.STATE, body }) => [
+      Buffer.from([block_type]),
+      body
+    ]),
+    Buffer.from([constants.BLOCK_TYPE.NOT_A_BLOCK])
+  ])
+  return {
+    message_type: constants.MESSAGE_TYPE.ASC_PULL_ACK,
+    message: Buffer.concat([prefix, payload]),
+    extensions: payload.length
+  }
+}
+
 // A scripted peer that dials a node, completes the v2 handshake when asked,
 // and can then send any frame, including unknown types.
 export class RawPeer extends EventEmitter {

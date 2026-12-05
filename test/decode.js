@@ -13,6 +13,8 @@ import {
   decode_keepalive,
   decode_confirm_req,
   encode_confirm_req,
+  encode_asc_pull_req_blocks,
+  decode_asc_pull_ack,
   get_block_type,
   get_item_count,
   get_is_rebroadcast,
@@ -22,6 +24,8 @@ import {
 import NanoStream from '#common/stream.js'
 import {
   encode_vote,
+  encode_state_block,
+  encode_asc_pull_ack,
   random_hash,
   vote_timestamp,
   FINAL_VOTE_TIMESTAMP,
@@ -271,6 +275,90 @@ describe('Decode', () => {
       expect(framed).to.have.length(1)
       expect(get_is_rebroadcast(framed[0].extensions)).to.equal(false)
       expect(decode_confirm_req(framed[0])).to.deep.equal(hash_root_pairs)
+    })
+  })
+  describe('asc_pull', () => {
+    const frame_one = ({ message_type, message, extensions }) => {
+      const stream = new NanoStream(TEST_NETWORK.ID)
+      const framed = []
+      stream.on('message', (framed_message) => framed.push(framed_message))
+      stream.push(
+        encode_message({
+          message,
+          message_type,
+          extensions,
+          network: TEST_NETWORK.ID
+        })
+      )
+      expect(framed).to.have.length(1)
+      return framed[0]
+    }
+
+    it('frames a blocks request by hash as type, big-endian id and payload', () => {
+      const start = random_hash()
+      const request_id = 0x0102030405060708n
+      const { message, extensions } = encode_asc_pull_req_blocks({
+        request_id,
+        start
+      })
+      const { body } = frame_one({
+        message_type: constants.MESSAGE_TYPE.ASC_PULL_REQ,
+        message,
+        extensions
+      })
+
+      expect(extensions).to.equal(34)
+      expect(body).to.have.length(43)
+      expect(body[0]).to.equal(constants.ASC_PULL_TYPE.BLOCKS)
+      expect(body.subarray(1, 9).toString('hex')).to.equal('0102030405060708')
+      expect(body.subarray(9, 41).equals(start)).to.equal(true)
+      expect(body[41]).to.equal(1)
+      expect(body[42]).to.equal(constants.ASC_PULL_START_TYPE.BLOCK)
+    })
+
+    it('decodes an ack of one state block that hashes to the requested hash', () => {
+      const block = encode_state_block()
+      const request_id = 0xfedcba9876543210n
+      const framed = frame_one(
+        encode_asc_pull_ack({ request_id, blocks: [{ body: block.message }] })
+      )
+      const ack = decode_asc_pull_ack(framed.body)
+
+      expect(ack.payload_type).to.equal(constants.ASC_PULL_TYPE.BLOCKS)
+      expect(ack.request_id).to.equal(request_id)
+      expect(ack.blocks).to.have.length(1)
+      expect(ack.blocks[0].block_type).to.equal(constants.BLOCK_TYPE.STATE)
+      const decoded = decode_state_block(ack.blocks[0].body)
+      expect(decoded.block_hash.equals(block.block_hash)).to.equal(true)
+    })
+
+    it('decodes an empty ack to zero blocks', () => {
+      const framed = frame_one(encode_asc_pull_ack({ request_id: 7n }))
+      expect(decode_asc_pull_ack(framed.body)).to.deep.equal({
+        payload_type: constants.ASC_PULL_TYPE.BLOCKS,
+        request_id: 7n,
+        blocks: []
+      })
+    })
+
+    it('returns null for a truncated body', () => {
+      const { message } = encode_asc_pull_ack({
+        request_id: 7n,
+        blocks: [{ body: encode_state_block().message }]
+      })
+      expect(decode_asc_pull_ack(message.subarray(0, 100))).to.equal(null)
+      expect(
+        decode_asc_pull_ack(message.subarray(0, message.length - 1))
+      ).to.equal(null)
+      expect(decode_asc_pull_ack(message.subarray(0, 5))).to.equal(null)
+    })
+
+    it('returns null blocks for a payload type other than blocks', () => {
+      const { message } = encode_asc_pull_ack({
+        request_id: 7n,
+        payload_type: constants.ASC_PULL_TYPE.FRONTIERS
+      })
+      expect(decode_asc_pull_ack(message).blocks).to.equal(null)
     })
   })
 })
