@@ -2,14 +2,14 @@
 
 ```
 |-- bin                                 user entry point
-|   |-- node.js                         spawns a node
-|   |-- bootstrap-quorum-weights.js     spawns a node that bootstraps the quorum weights then exits
-|-- common                              shared functions
+|   |-- observe-network.js              network observation CLI: JSON lines of statistics and peer events
+|-- cli                                 repository tooling (lockfile age check)
+|-- common                              decoding, framing, constants, bounded cache
 |-- lib                                 main library
-|   |-- bootstrap.js                    initializes bootstrap connections to send/receive bootstrap messages
-|   |-- nano-node.js                    entry point for the node
-|   |-- nano-socket.js                  manages network connections, message sending/receiving
-|-- test                                unit and integration tests
+|   |-- nano-node.js                    entry point for the node: events, dedupe, queries
+|   |-- nano-socket.js                  one peer connection: handshake, message sending and routing
+|   |-- peer-manager.js                 address table, dialing, backoff
+|-- test                                mocha suite; test/utils.js has the scripted raw peer and encoders
 ```
 
 ### Note

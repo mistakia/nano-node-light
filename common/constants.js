@@ -57,6 +57,19 @@ export const BLOCK_TYPE = {
   STATE: 0x06
 }
 
+// asc_pull_req and asc_pull_ack payload types.
+export const ASC_PULL_TYPE = {
+  BLOCKS: 0x01,
+  ACCOUNT_INFO: 0x02,
+  FRONTIERS: 0x03
+}
+
+// What the start field of an asc_pull_req blocks payload names.
+export const ASC_PULL_START_TYPE = {
+  ACCOUNT: 0x00,
+  BLOCK: 0x01
+}
+
 // Header extension bit 2 marks a confirm_ack relayed by a node other than
 // the voting representative's own.
 export const REBROADCAST_FLAG = 0x4

@@ -14,83 +14,6 @@ const ab2hex = (buf) => {
     .join('')
 }
 
-export function format_block(block_info) {
-  const formatted_block = {}
-  for (const key in block_info) {
-    if (key === 'balance') {
-      formatted_block[key] = BigInt(`0x${block_info[key].toString('hex')}`)
-    } else {
-      formatted_block[key] = block_info[key].toString('hex')
-    }
-  }
-  return formatted_block
-}
-
-function decode_send_block(data) {
-  return {
-    previous_hash: data.slice(0, 32),
-    destination_account: data.slice(32, 64),
-    balance: data.slice(64, 80),
-    signature: data.slice(80, 144),
-    work: data.slice(144, 152)
-  }
-}
-
-function decode_receive_block(data) {
-  return {
-    previous_hash: data.slice(0, 32),
-    source_hash: data.slice(32, 64),
-    signature: data.slice(64, 128),
-    work: data.slice(128, 136)
-  }
-}
-
-function decode_open_block(data) {
-  return {
-    source_hash: data.slice(0, 32),
-    representative_account: data.slice(32, 64),
-    account_address: data.slice(64, 96),
-    signature: data.slice(96, 160),
-    work: data.slice(160, 168)
-  }
-}
-
-function decode_change_block(data) {
-  return {
-    previous_hash: data.slice(0, 32),
-    representative_account: data.slice(32, 64),
-    signature: data.slice(64, 128),
-    work: data.slice(128, 136)
-  }
-}
-
-function decode_bulk_state_block(data) {
-  return {
-    account_address: data.slice(0, 32),
-    previous_hash: data.slice(32, 64),
-    representative_account: data.slice(64, 96),
-    balance: data.slice(96, 112),
-    link: data.slice(112, 144),
-    signature: data.slice(144, 208),
-    work: data.slice(208, 216)
-  }
-}
-
-export function decode_block({ block, block_type }) {
-  switch (block_type) {
-    case 2: // send
-      return decode_send_block(block)
-    case 3: // receive
-      return decode_receive_block(block)
-    case 4: // open
-      return decode_open_block(block)
-    case 5: // change
-      return decode_change_block(block)
-    case 6: // state
-      return decode_bulk_state_block(block)
-  }
-}
-
 export function encode_message({ message, message_type, extensions, network }) {
   if (network == null) throw new Error('network is required')
   const messageLength = message.length
@@ -275,6 +198,65 @@ export function decode_confirm_req({ body, extensions }) {
     })
   }
   return hash_root_pairs
+}
+
+// asc_pull messages carry a type (u8) and a request id (u64 big-endian)
+// ahead of the payload; the header extensions hold the payload length.
+const ASC_PULL_PREFIX_SIZE = 9
+const ASC_PULL_BLOCKS_PAYLOAD_SIZE = 34
+
+// Encodes an asc_pull_req blocks request: start (a block hash or account,
+// 32 bytes), count, and start_type naming which of the two start is.
+export function encode_asc_pull_req_blocks({
+  request_id,
+  start,
+  count = 1,
+  start_type = constants.ASC_PULL_START_TYPE.BLOCK
+}) {
+  const message = Buffer.alloc(
+    ASC_PULL_PREFIX_SIZE + ASC_PULL_BLOCKS_PAYLOAD_SIZE
+  )
+  message[0] = constants.ASC_PULL_TYPE.BLOCKS
+  message.writeBigUInt64BE(request_id, 1)
+  start.copy(message, ASC_PULL_PREFIX_SIZE)
+  message[ASC_PULL_PREFIX_SIZE + 32] = count
+  message[ASC_PULL_PREFIX_SIZE + 33] = start_type
+  return { message, extensions: ASC_PULL_BLOCKS_PAYLOAD_SIZE }
+}
+
+// Decodes an asc_pull_ack to { payload_type, request_id, blocks }. Only the
+// blocks payload is decoded: blocks is [{ block_type, body }] in reply order,
+// empty when the peer has none, and null for any other payload type. Returns
+// null when the body is malformed.
+export function decode_asc_pull_ack(body) {
+  if (body.length < ASC_PULL_PREFIX_SIZE) return null
+
+  const payload_type = body[0]
+  const request_id = body.readBigUInt64BE(1)
+  if (payload_type !== constants.ASC_PULL_TYPE.BLOCKS) {
+    return { payload_type, request_id, blocks: null }
+  }
+
+  // Type-prefixed blocks, ending in a not_a_block terminator.
+  const blocks = []
+  let offset = ASC_PULL_PREFIX_SIZE
+  while (offset < body.length) {
+    const block_type = body[offset]
+    offset += 1
+    if (block_type === constants.BLOCK_TYPE.NOT_A_BLOCK) {
+      if (offset !== body.length) return null
+      return { payload_type, request_id, blocks }
+    }
+
+    const block_size = constants.BLOCK_SIZES[block_type]
+    if (!block_size || offset + block_size > body.length) return null
+    blocks.push({
+      block_type,
+      body: body.subarray(offset, offset + block_size)
+    })
+    offset += block_size
+  }
+  return null
 }
 
 const VOTE_PREFIX = Buffer.from('vote ')
