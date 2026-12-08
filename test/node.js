@@ -265,6 +265,11 @@ describe('Nano Node', function () {
     const block_reply = ({ request_id, block }) =>
       encode_asc_pull_ack({ request_id, blocks: [{ body: block.message }] })
 
+    const { BLOCK_REQUEST_OUTCOME } = constants
+
+    const outcomes_of = ({ fetch_attempts }) =>
+      fetch_attempts.map(({ attempt_outcome }) => attempt_outcome)
+
     const without_timing = ({
       received_at_ms,
       requested_at_ms,
@@ -280,9 +285,10 @@ describe('Nano Node', function () {
         peer.send(block_reply({ request_id, block }))
       )
 
-      const requested = await node.request_block({
-        block_hash: block.block_hash.toString('hex')
-      })
+      const { block_event: requested, fetch_attempts } =
+        await node.request_block({
+          block_hash: block.block_hash.toString('hex')
+        })
       const published = wait_for_event(node, 'block')
       peer.send(block)
       const block_event = await published
@@ -292,6 +298,12 @@ describe('Nano Node', function () {
       expect(without_timing(requested)).to.deep.equal(
         without_timing(block_event)
       )
+      expect(fetch_attempts).to.deep.equal([
+        {
+          peer_node_id: peer.peer_node_id,
+          attempt_outcome: BLOCK_REQUEST_OUTCOME.BLOCK_RETURNED
+        }
+      ])
       const statistics = node.get_statistics()
       expect(statistics.block_requests_sent_count).to.equal(1)
       expect(statistics.block_requests_found_count).to.equal(1)
@@ -311,13 +323,24 @@ describe('Nano Node', function () {
         )
       })
 
-      const requested = await node.request_block({
+      const result = await node.request_block({
         block_hash: block.block_hash.toString('hex')
       })
+      const requested = result.block_event
 
       expect(requested.block_hash).to.equal(block.block_hash.toString('hex'))
       expect(asked[0]).to.not.equal(asked[1])
       expect(requested.peer_node_id).to.equal(asked[1].peer_node_id)
+      expect(result.fetch_attempts).to.deep.equal([
+        {
+          peer_node_id: asked[0].peer_node_id,
+          attempt_outcome: BLOCK_REQUEST_OUTCOME.BLOCK_NOT_HELD
+        },
+        {
+          peer_node_id: asked[1].peer_node_id,
+          attempt_outcome: BLOCK_REQUEST_OUTCOME.BLOCK_RETURNED
+        }
+      ])
       const statistics = node.get_statistics()
       expect(statistics.block_requests_empty_count).to.equal(1)
       expect(statistics.block_requests_found_count).to.equal(1)
@@ -338,13 +361,17 @@ describe('Nano Node', function () {
         )
       )
 
-      const requested = await node.request_block({
+      const result = await node.request_block({
         block_hash: block.block_hash.toString('hex')
       })
 
-      expect(requested.signature).to.equal(
+      expect(result.block_event.signature).to.equal(
         block.message.subarray(144, 208).toString('hex')
       )
+      expect(outcomes_of(result)).to.deep.equal([
+        BLOCK_REQUEST_OUTCOME.UNUSABLE_REPLY,
+        BLOCK_REQUEST_OUTCOME.BLOCK_RETURNED
+      ])
       const statistics = node.get_statistics()
       expect(statistics.invalid_signature_count).to.equal(1)
       expect(statistics.block_requests_empty_count).to.equal(1)
@@ -381,13 +408,20 @@ describe('Nano Node', function () {
       })
 
       const started_at_ms = Date.now()
-      const requested = await node.request_block({
+      const result = await node.request_block({
         block_hash: block.block_hash.toString('hex'),
         timeout_ms: 5000
       })
 
-      expect(requested.block_hash).to.equal(block.block_hash.toString('hex'))
+      expect(result.block_event.block_hash).to.equal(
+        block.block_hash.toString('hex')
+      )
       expect(Date.now() - started_at_ms).to.be.below(1000)
+      expect(outcomes_of(result)).to.deep.equal([
+        BLOCK_REQUEST_OUTCOME.LEGACY_BLOCK,
+        BLOCK_REQUEST_OUTCOME.UNUSABLE_REPLY,
+        BLOCK_REQUEST_OUTCOME.BLOCK_RETURNED
+      ])
       const statistics = node.get_statistics()
       expect(statistics.block_requests_empty_count).to.equal(2)
       expect(statistics.messages_dropped_by_reason.malformed).to.equal(1)
@@ -416,25 +450,41 @@ describe('Nano Node', function () {
         peer.send(block_reply({ request_id, block: encode_state_block() }))
       )
 
-      const requested = await node.request_block({
+      const result = await node.request_block({
         block_hash: random_hash().toString('hex')
       })
 
-      expect(requested).to.equal(null)
+      expect(result).to.deep.equal({
+        block_event: null,
+        fetch_attempts: [
+          {
+            peer_node_id: peer.peer_node_id,
+            attempt_outcome: BLOCK_REQUEST_OUTCOME.UNUSABLE_REPLY
+          }
+        ]
+      })
       expect(node.get_statistics().block_requests_empty_count).to.equal(1)
     })
 
     it('resolves null after a per-attempt timeout with no other peer', async () => {
       const node = await start_node()
-      await connect_peer(node)
+      const peer = await connect_peer(node)
 
       const started_at_ms = Date.now()
-      const requested = await node.request_block({
+      const result = await node.request_block({
         block_hash: random_hash().toString('hex'),
         timeout_ms: 100
       })
 
-      expect(requested).to.equal(null)
+      expect(result).to.deep.equal({
+        block_event: null,
+        fetch_attempts: [
+          {
+            peer_node_id: peer.peer_node_id,
+            attempt_outcome: BLOCK_REQUEST_OUTCOME.TIMED_OUT
+          }
+        ]
+      })
       expect(Date.now() - started_at_ms).to.be.below(1000)
       expect(node.get_statistics().block_requests_timeout_count).to.equal(1)
     })
@@ -449,13 +499,19 @@ describe('Nano Node', function () {
       })
 
       const started_at_ms = Date.now()
-      const requested = await node.request_block({
+      const result = await node.request_block({
         block_hash: block.block_hash.toString('hex'),
         timeout_ms: 5000
       })
 
-      expect(requested.block_hash).to.equal(block.block_hash.toString('hex'))
+      expect(result.block_event.block_hash).to.equal(
+        block.block_hash.toString('hex')
+      )
       expect(Date.now() - started_at_ms).to.be.below(1000)
+      expect(outcomes_of(result)).to.deep.equal([
+        BLOCK_REQUEST_OUTCOME.PEER_CLOSED,
+        BLOCK_REQUEST_OUTCOME.BLOCK_RETURNED
+      ])
       expect(node.get_statistics().block_requests_timeout_count).to.equal(0)
     })
 
@@ -471,21 +527,81 @@ describe('Nano Node', function () {
         peer.send(encode_asc_pull_ack({ request_id }))
       })
 
-      const requested = await node.request_block({
+      const result = await node.request_block({
         block_hash: block.block_hash.toString('hex'),
         timeout_ms: 300
       })
 
-      expect(requested).to.equal(null)
+      expect(result.block_event).to.equal(null)
+      expect(outcomes_of(result)).to.deep.equal([
+        BLOCK_REQUEST_OUTCOME.TIMED_OUT,
+        BLOCK_REQUEST_OUTCOME.BLOCK_NOT_HELD
+      ])
       const statistics = node.get_statistics()
       expect(statistics.block_requests_found_count).to.equal(0)
       expect(statistics.block_requests_timeout_count).to.equal(1)
       expect(statistics.block_requests_empty_count).to.equal(1)
     })
 
+    it('records an ack with a payload other than blocks as unusable', async () => {
+      const node = await start_node()
+      const peer = await connect_peer(node)
+      on_block_requests([peer], ({ request_id }) =>
+        peer.send(
+          encode_asc_pull_ack({
+            request_id,
+            payload_type: constants.ASC_PULL_TYPE.ACCOUNT_INFO
+          })
+        )
+      )
+
+      const result = await node.request_block({
+        block_hash: random_hash().toString('hex'),
+        timeout_ms: 5000
+      })
+
+      expect(result).to.deep.equal({
+        block_event: null,
+        fetch_attempts: [
+          {
+            peer_node_id: peer.peer_node_id,
+            attempt_outcome: BLOCK_REQUEST_OUTCOME.UNUSABLE_REPLY
+          }
+        ]
+      })
+    })
+
+    it('records one attempt per peer when three peers lack the block', async () => {
+      const node = await start_node()
+      const peers = [
+        await connect_peer(node),
+        await connect_peer(node),
+        await connect_peer(node),
+        await connect_peer(node)
+      ]
+      const asked = []
+      on_block_requests(peers, ({ peer, request_id }) => {
+        asked.push(peer.peer_node_id)
+        peer.send(encode_asc_pull_ack({ request_id }))
+      })
+
+      const result = await node.request_block({
+        block_hash: random_hash().toString('hex')
+      })
+
+      expect(result.block_event).to.equal(null)
+      expect(result.fetch_attempts).to.deep.equal(
+        asked.map((peer_node_id) => ({
+          peer_node_id,
+          attempt_outcome: BLOCK_REQUEST_OUTCOME.BLOCK_NOT_HELD
+        }))
+      )
+      expect(new Set(asked).size).to.equal(3)
+    })
+
     it('resolves null without counting when the node stops', async () => {
       const node = await create_server_node()
-      await connect_peer(node)
+      const peer = await connect_peer(node)
 
       const pending = node.request_block({
         block_hash: random_hash().toString('hex')
@@ -493,7 +609,15 @@ describe('Nano Node', function () {
       await wait(50)
       node.stop()
 
-      expect(await pending).to.equal(null)
+      expect(await pending).to.deep.equal({
+        block_event: null,
+        fetch_attempts: [
+          {
+            peer_node_id: peer.peer_node_id,
+            attempt_outcome: BLOCK_REQUEST_OUTCOME.NODE_STOPPED
+          }
+        ]
+      })
       const statistics = node.get_statistics()
       expect(statistics.block_requests_sent_count).to.equal(1)
       expect(statistics.block_requests_timeout_count).to.equal(0)
@@ -504,7 +628,7 @@ describe('Nano Node', function () {
       const node = await start_node()
       expect(
         await node.request_block({ block_hash: random_hash().toString('hex') })
-      ).to.equal(null)
+      ).to.deep.equal({ block_event: null, fetch_attempts: [] })
       expect(node.get_statistics().block_requests_sent_count).to.equal(0)
     })
   })

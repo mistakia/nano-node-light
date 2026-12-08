@@ -130,6 +130,17 @@ export const DROP_REASON = {
   PUBLISH_LEGACY_IGNORED: 'publish_legacy_ignored'
 }
 
+// The outcome of one request_block attempt at one peer.
+export const BLOCK_REQUEST_OUTCOME = {
+  BLOCK_RETURNED: 'block_returned',
+  BLOCK_NOT_HELD: 'block_not_held', // the ack held no block
+  LEGACY_BLOCK: 'legacy_block',
+  UNUSABLE_REPLY: 'unusable_reply', // malformed, hash mismatch or bad signature
+  TIMED_OUT: 'timed_out',
+  PEER_CLOSED: 'peer_closed',
+  NODE_STOPPED: 'node_stopped'
+}
+
 export const DEFAULT_CONFIG = {
   maximum_peer_count: 200,
   handshake_timeout_ms: 10000,
