@@ -4,9 +4,11 @@ import chai from 'chai'
 
 import {
   constants,
+  ed25519,
   decode_vote,
   verify_vote,
   decode_state_block,
+  decode_legacy_block,
   verify_state_block,
   get_state_block_signer,
   decode_telemetry,
@@ -277,6 +279,81 @@ describe('Decode', () => {
       expect(decode_confirm_req(framed[0])).to.deep.equal(hash_root_pairs)
     })
   })
+  describe('legacy blocks', () => {
+    // The live genesis block, an open block whose source, representative and
+    // account are the genesis account.
+    const GENESIS_ACCOUNT = Buffer.from(
+      'E89208DD038FBB269987689621D52292AE9C35941A7484756ECCED92A65093BA',
+      'hex'
+    )
+    const GENESIS_SIGNATURE = Buffer.from(
+      '9F0C933C8ADE004D808EA1985FA746A7E95BA2A38F867640F53EC8F180BDFE9E2C1268DEAD7C2664F356E37ABA362BC58E46DBA03E523A7B5A19E4B6EB12BB02',
+      'hex'
+    )
+    const GENESIS_WORK = '62f05417dd3fb691'
+    const genesis_body = Buffer.concat([
+      GENESIS_ACCOUNT,
+      GENESIS_ACCOUNT,
+      GENESIS_ACCOUNT,
+      GENESIS_SIGNATURE,
+      Buffer.from(GENESIS_WORK, 'hex').reverse()
+    ])
+
+    it('decodes the live genesis open block to its hash, root and work', () => {
+      const block = decode_legacy_block({
+        block_type: constants.BLOCK_TYPE.OPEN,
+        body: genesis_body
+      })
+
+      expect(block.block_hash.toString('hex')).to.equal(
+        '991cf190094c00f0b68e2e5f75f6bee95a2e0bd93ceaa4a6734db9f19b728948'
+      )
+      expect(block.root.equals(GENESIS_ACCOUNT)).to.equal(true)
+      expect(block.account.equals(GENESIS_ACCOUNT)).to.equal(true)
+      expect(block.previous.equals(Buffer.alloc(32))).to.equal(true)
+      expect(block.link.equals(GENESIS_ACCOUNT)).to.equal(true)
+      expect(block.balance).to.equal(null)
+      expect(block.work.toString('hex')).to.equal(GENESIS_WORK)
+      expect(verify_state_block({ block, signer: GENESIS_ACCOUNT })).to.equal(
+        true
+      )
+    })
+
+    it('decodes a send block with previous as root and its balance', () => {
+      const previous = Buffer.alloc(32, 0x11)
+      const destination = Buffer.alloc(32, 0x22)
+      const balance_raw = Buffer.alloc(16)
+      balance_raw[15] = 0x2a
+      const hashed = Buffer.concat([previous, destination, balance_raw])
+      const block = decode_legacy_block({
+        block_type: constants.BLOCK_TYPE.SEND,
+        body: Buffer.concat([hashed, Buffer.alloc(72)])
+      })
+
+      expect(block.block_hash.equals(ed25519.hash(hashed))).to.equal(true)
+      expect(block.root.equals(previous)).to.equal(true)
+      expect(block.link.equals(destination)).to.equal(true)
+      expect(block.balance).to.equal(42n)
+      expect(block.account).to.equal(null)
+      expect(block.representative).to.equal(null)
+    })
+
+    it('returns null for a state block or a wrong length', () => {
+      expect(
+        decode_legacy_block({
+          block_type: constants.BLOCK_TYPE.STATE,
+          body: Buffer.alloc(216)
+        })
+      ).to.equal(null)
+      expect(
+        decode_legacy_block({
+          block_type: constants.BLOCK_TYPE.CHANGE,
+          body: Buffer.alloc(135)
+        })
+      ).to.equal(null)
+    })
+  })
+
   describe('asc_pull', () => {
     const frame_one = ({ message_type, message, extensions }) => {
       const stream = new NanoStream(TEST_NETWORK.ID)

@@ -57,6 +57,14 @@ export const BLOCK_TYPE = {
   STATE: 0x06
 }
 
+export const BLOCK_TYPE_NAME = {
+  [BLOCK_TYPE.SEND]: 'send',
+  [BLOCK_TYPE.RECEIVE]: 'receive',
+  [BLOCK_TYPE.OPEN]: 'open',
+  [BLOCK_TYPE.CHANGE]: 'change',
+  [BLOCK_TYPE.STATE]: 'state'
+}
+
 // asc_pull_req and asc_pull_ack payload types.
 export const ASC_PULL_TYPE = {
   BLOCKS: 0x01,
@@ -134,6 +142,7 @@ export const DROP_REASON = {
 export const BLOCK_REQUEST_OUTCOME = {
   BLOCK_RETURNED: 'block_returned',
   BLOCK_NOT_HELD: 'block_not_held', // the ack held no block
+  // a legacy block hashing to the requested hash; it settles the request
   LEGACY_BLOCK: 'legacy_block',
   UNUSABLE_REPLY: 'unusable_reply', // malformed, hash mismatch or bad signature
   TIMED_OUT: 'timed_out',

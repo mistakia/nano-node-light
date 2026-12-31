@@ -331,6 +331,55 @@ export function decode_state_block(body) {
   }
 }
 
+// Legacy block bodies: the hashed fields, then a 64-byte signature and 8
+// bytes of work, little-endian unlike a state block's. Each names the fields
+// in hash order.
+const LEGACY_BLOCK_FIELDS = {
+  [constants.BLOCK_TYPE.SEND]: ['previous', 'destination', 'balance'],
+  [constants.BLOCK_TYPE.RECEIVE]: ['previous', 'source'],
+  [constants.BLOCK_TYPE.OPEN]: ['source', 'representative', 'account'],
+  [constants.BLOCK_TYPE.CHANGE]: ['previous', 'representative']
+}
+const LEGACY_FIELD_SIZE = { balance: 16 }
+const ZERO_HASH = Buffer.alloc(32)
+
+// Decodes a legacy (send, receive, open or change) block and computes its
+// hash and root, without verifying it. Only an open block names its account,
+// so the others cannot be signature-checked on their own; a hash match
+// against a requested hash is what authenticates one. Fields a type lacks are
+// null. link is a send's destination or a receive's or open's source, as a
+// state block would carry it. Returns null for any other type or length.
+export function decode_legacy_block({ block_type, body }) {
+  const field_names = LEGACY_BLOCK_FIELDS[block_type]
+  if (!field_names || body.length !== constants.BLOCK_SIZES[block_type]) {
+    return null
+  }
+
+  const fields = {}
+  let offset = 0
+  for (const name of field_names) {
+    const size = LEGACY_FIELD_SIZE[name] ?? 32
+    fields[name] = body.subarray(offset, offset + size)
+    offset += size
+  }
+  const previous = fields.previous ?? ZERO_HASH
+
+  return {
+    block_type,
+    block_hash: ed25519.hash(body.subarray(0, offset)),
+    root: fields.account ?? previous,
+    account: fields.account ?? null,
+    previous,
+    representative: fields.representative ?? null,
+    balance: fields.balance
+      ? BigInt('0x' + fields.balance.toString('hex'))
+      : null,
+    link: fields.destination ?? fields.source ?? null,
+    signature: body.subarray(offset, offset + 64),
+    work: Buffer.from(body.subarray(offset + 64, offset + 72)).reverse()
+  }
+}
+
 // The key that signs a state block: the network's epoch signer for an epoch
 // link, otherwise the account.
 export function get_state_block_signer({ block, network }) {

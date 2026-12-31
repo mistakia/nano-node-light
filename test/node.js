@@ -4,7 +4,7 @@ import fs from 'fs'
 import chai from 'chai'
 
 import NanoNode from '#lib/nano-node.js'
-import { constants } from '#common'
+import { constants, ed25519, encode_address } from '#common'
 import {
   connect_raw_peer,
   create_server_node,
@@ -377,7 +377,7 @@ describe('Nano Node', function () {
       expect(statistics.block_requests_empty_count).to.equal(1)
     })
 
-    it('moves to a second peer after a legacy block or a malformed ack', async () => {
+    it('moves to a second peer after a legacy block of another hash or a malformed ack', async () => {
       const node = await start_node()
       const peers = [
         await connect_peer(node),
@@ -418,13 +418,75 @@ describe('Nano Node', function () {
       )
       expect(Date.now() - started_at_ms).to.be.below(1000)
       expect(outcomes_of(result)).to.deep.equal([
-        BLOCK_REQUEST_OUTCOME.LEGACY_BLOCK,
+        BLOCK_REQUEST_OUTCOME.UNUSABLE_REPLY,
         BLOCK_REQUEST_OUTCOME.UNUSABLE_REPLY,
         BLOCK_REQUEST_OUTCOME.BLOCK_RETURNED
       ])
       const statistics = node.get_statistics()
       expect(statistics.block_requests_empty_count).to.equal(2)
       expect(statistics.messages_dropped_by_reason.malformed).to.equal(1)
+    })
+
+    it('resolves to a legacy block hashing to the request without asking another peer', async () => {
+      const node = await start_node()
+      const peers = [await connect_peer(node), await connect_peer(node)]
+      const previous = random_hash()
+      const representative = TEST_REPRESENTATIVE_KEY.public_key_buf
+      const hashed = Buffer.concat([previous, representative])
+      const block_hash = ed25519.hash(hashed)
+      const signature = random_hash()
+      const work = Buffer.from('0102030405060708', 'hex')
+      const asked = []
+      on_block_requests(peers, ({ peer, request_id }) => {
+        asked.push(peer)
+        peer.send(
+          encode_asc_pull_ack({
+            request_id,
+            blocks: [
+              {
+                block_type: constants.BLOCK_TYPE.CHANGE,
+                body: Buffer.concat([
+                  hashed,
+                  signature,
+                  signature,
+                  Buffer.from(work).reverse()
+                ])
+              }
+            ]
+          })
+        )
+      })
+
+      const result = await node.request_block({
+        block_hash: block_hash.toString('hex')
+      })
+
+      expect(asked).to.have.length(1)
+      expect(without_timing(result.block_event)).to.deep.equal({
+        peer_address: result.block_event.peer_address,
+        peer_port: result.block_event.peer_port,
+        peer_node_id: asked[0].peer_node_id,
+        block_hash: block_hash.toString('hex'),
+        block_type: 'change',
+        root: previous.toString('hex'),
+        account: null,
+        previous: previous.toString('hex'),
+        representative: encode_address({ public_key_buf: representative }),
+        balance: null,
+        link: null,
+        signature: Buffer.concat([signature, signature]).toString('hex'),
+        work: work.toString('hex'),
+        is_epoch: false
+      })
+      expect(result.fetch_attempts).to.deep.equal([
+        {
+          peer_node_id: asked[0].peer_node_id,
+          attempt_outcome: BLOCK_REQUEST_OUTCOME.LEGACY_BLOCK
+        }
+      ])
+      const statistics = node.get_statistics()
+      expect(statistics.block_requests_found_count).to.equal(1)
+      expect(statistics.block_requests_empty_count).to.equal(0)
     })
 
     it('does not mark the later publish of a fetched block a duplicate', async () => {
